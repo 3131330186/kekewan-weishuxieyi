@@ -52,18 +52,37 @@ def main():
         print("未框选有效的 shop_area，已取消保存。")
         return
 
-    print("2/2 请在弹窗中框选【刷新按钮 refresh_button】，按 ENTER 或 SPACE 确认（ESC 取消）。")
-    win2 = "2/2 Select refresh_button (ENTER to confirm)"
+    print("2/3 请在弹窗中框选【刷新按钮 refresh_button】，按 ENTER 或 SPACE 确认（ESC 取消）。")
+    win2 = "2/3 Select refresh_button (ENTER to confirm)"
     refresh_box = cv2.selectROI(win2, img, showCrosshair=True, fromCenter=False)
     cv2.destroyAllWindows()
     if refresh_box[2] <= 0 or refresh_box[3] <= 0:
         print("未框选有效的 refresh_button，已取消保存。")
         return
 
+    print("3/3 （可选）框选【回合数区域 round_area】，按 ESC 跳过，ENTER 或 SPACE 确认。")
+    win3 = "3/3 (Optional) round_area (ESC to skip)"
+    round_box = cv2.selectROI(win3, img, showCrosshair=True, fromCenter=False)
+    cv2.destroyAllWindows()
+
     roi_data = {
         "shop_area": _to_ratio(shop_box, img_w, img_h),
         "refresh_button": _to_ratio(refresh_box, img_w, img_h),
     }
+    if round_box[2] > 0 and round_box[3] > 0:
+        roi_data["round_area"] = _to_ratio(round_box, img_w, img_h)
+        print("回合数区域已保存，主程序将自动识别回合数。")
+    else:
+        # 本次跳过时保留原有 round_area 配置
+        try:
+            old_path = BASE_DIR / "config" / "roi_config.json"
+            if old_path.exists():
+                old = json.loads(old_path.read_text(encoding="utf-8"))
+                if old.get("round_area"):
+                    roi_data["round_area"] = old["round_area"]
+                    print("已跳过回合数区域，保留原有配置。")
+        except Exception:
+            pass
 
     # 保存刷新按钮模板图（带 4px 边距），主程序启动时用于自动精定位
     rx, ry, rw, rh = refresh_box

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""识别商店截图中的干员名称：OCR + 置信度过滤 + 模糊/编辑距离纠错。"""
+"""识别商店截图中的干员名称：OCR + 置信度过滤 + 位置带过滤 + 模糊/编辑距离纠错。"""
 from __future__ import annotations
 
 from difflib import get_close_matches
@@ -13,10 +13,13 @@ class Recognizer:
     """识别商店截图中的干员名称。"""
 
     def __init__(self, operator_names: list[str],
-                 min_score: float = 0.55, match_cutoff: float = 0.6):
+                 min_score: float = 0.55, match_cutoff: float = 0.6,
+                 band_tolerance: float = 0.18):
         self.operator_names = list(operator_names)
         self.min_score = min_score
         self.match_cutoff = match_cutoff
+        # 干员名集中在同一条水平带内；带内 y 中心最大跨度（占 ROI 高度比例）
+        self.band_tolerance = band_tolerance
         self.ocr = RapidOCR()
 
     def recognize_shop(self, img) -> list[str]:
@@ -25,7 +28,8 @@ class Recognizer:
             return []
         # 商店文字全部水平正立，关闭方向分类模型（约省 1/3 识别耗时）
         result, _ = self.ocr(img, use_cls=False)
-        names: dict[str, None] = {}
+        img_h = max(1, img.shape[0])
+        matched: list[tuple[float, str]] = []  # (y中心占比, 干员名) 不去重
         for item in (result or []):
             if not item or len(item) < 2:
                 continue
@@ -40,12 +44,42 @@ class Recognizer:
             if not text:
                 continue
             name = self._match(text)
-            if name and name not in names:
-                names[name] = None  # dict 保持首次出现顺序
+            if not name:
+                continue
+            y_center = 0.0
+            if len(item) >= 3 and getattr(item[0], "__len__", None):
+                try:
+                    y_center = sum(float(p[1]) for p in item[0]) / len(item[0]) / img_h
+                except (TypeError, ValueError, IndexError):
+                    y_center = 0.0
+            matched.append((y_center, name))
+
+        matched = self._band_filter(matched)
+        names: dict[str, None] = {}  # dict 保持首次出现顺序
+        for _, name in matched:
+            if name not in names:
+                names[name] = None
         return list(names)
 
     def recognize(self, image_bgr) -> list[str]:
         return self.recognize_shop(image_bgr)
+
+    def _band_filter(self, rows: list[tuple[float, str]]) -> list[tuple[float, str]]:
+        """只保留占多数的水平带：画面其他位置的孤立误匹配被丢弃。
+
+        仅当存在严格多数带（≥2 条且超过一半）时才过滤，否则全部保留。
+        """
+        if len(rows) < 3:
+            return rows
+        tol = self.band_tolerance
+        best: list[float] = []
+        for y, _ in rows:
+            band = [other for other, _ in rows if abs(other - y) <= tol]
+            if len(band) > len(best):
+                best = band
+        if len(best) >= 2 and len(best) * 2 > len(rows):
+            return [row for row in rows if row[0] in best]
+        return rows
 
     @staticmethod
     def _clean(text: str) -> str:

@@ -26,6 +26,8 @@ class OverlayWindow(QWidget):
     status_signal = Signal(str)
     stats_signal = Signal(str)
     reset_stats_requested = Signal()
+    import_rules_requested = Signal()
+    round_signal = Signal(int)
 
     def __init__(self, strategies: list[str], covenants: list[str]):
         super().__init__()
@@ -41,6 +43,7 @@ class OverlayWindow(QWidget):
         self.apply_result_signal.connect(self.update_results)
         self.status_signal.connect(self.set_status)
         self.stats_signal.connect(self.set_stats)
+        self.round_signal.connect(self.set_round)
         self._move_to_corner()
 
     def _build_ui(self, strategies: list[str], covenants: list[str]):
@@ -101,6 +104,12 @@ class OverlayWindow(QWidget):
         title_lbl.setStyleSheet("font-weight: bold; font-size: 13px; color: #F5C451;")
         header.addWidget(title_lbl)
         header.addStretch()
+
+        import_btn = QPushButton("导入")
+        import_btn.setFixedWidth(40)
+        import_btn.setToolTip("导入别人分享的 strategy_rules.json 攻略配置")
+        import_btn.clicked.connect(self.import_rules_requested.emit)
+        header.addWidget(import_btn)
 
         self.toggle_btn = QPushButton("收起")
         self.toggle_btn.setFixedWidth(44)
@@ -165,7 +174,7 @@ class OverlayWindow(QWidget):
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(6)
-        self.stats_label = QLabel("统计清零（自动记录每次刷新见过的干员）")
+        self.stats_label = QLabel("第0轮刷新 | 统计中（自动记录每次刷新见过的干员）")
         self.stats_label.setStyleSheet("color: #8C95A6; font-size: 10px;")
         self.stats_label.setWordWrap(True)
         stats_row.addWidget(self.stats_label, 1)
@@ -175,6 +184,12 @@ class OverlayWindow(QWidget):
         stats_row.addWidget(self.stats_reset_btn)
         body_layout.addLayout(stats_row)
 
+        # 状态栏独立成行，长文本不再挤压按钮
+        self.status_label = QLabel("就绪 (点击刷新 / F2 / 自动轮询)")
+        self.status_label.setStyleSheet("color: #8C95A6; font-size: 11px;")
+        self.status_label.setWordWrap(True)
+        body_layout.addWidget(self.status_label)
+
         footer = QHBoxLayout()
         footer.setSpacing(6)
         self.auto_check = QCheckBox("自动")
@@ -182,11 +197,7 @@ class OverlayWindow(QWidget):
         self.auto_check.setToolTip("自动识别：商店画面变化时无需点击刷新即可更新")
         self.auto_check.toggled.connect(lambda *_: self.params_changed.emit())
         footer.addWidget(self.auto_check)
-
-        self.status_label = QLabel("就绪 (F2 触发)")
-        self.status_label.setStyleSheet("color: #8C95A6; font-size: 11px;")
-        self.status_label.setWordWrap(True)
-        footer.addWidget(self.status_label, 1)
+        footer.addStretch()
 
         self.sim_btn = QPushButton("模拟刷新")
         self.sim_btn.clicked.connect(self.simulate_requested.emit)
@@ -206,6 +217,23 @@ class OverlayWindow(QWidget):
         self.body.setVisible(not self._collapsed)
         self.toggle_btn.setText("展开" if self._collapsed else "收起")
         self.adjustSize()
+
+    def reload_items(self, strategies: list[str], covenants: list[str]):
+        """导入新配置后刷新下拉选项（不触发 params_changed 风暴）。"""
+        self.strategy_box.blockSignals(True)
+        self.strategy_box.clear()
+        self.strategy_box.addItems(strategies or ["卫戍本能"])
+        self.strategy_box.blockSignals(False)
+        self.ban_box.blockSignals(True)
+        self.ban_box.clear()
+        ban_items = ["无"] + [c for c in covenants if c and c != "无"]
+        self.ban_box.addItems(list(dict.fromkeys(ban_items)))
+        self.ban_box.blockSignals(False)
+        self.adjustSize()
+
+    def set_round(self, value: int):
+        if 1 <= value <= 15 and self.round_spin.value() != value:
+            self.round_spin.setValue(value)
 
     def get_params(self) -> dict:
         banned = self.ban_box.currentText()

@@ -10,8 +10,9 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-BUILD_DIR = ROOT.parent / "build_dist"
-VERSION = "1.1.0"
+DIST_DIR = ROOT.parent / "dist"
+WORK_DIR = ROOT.parent / "build"
+VERSION = "1.2.0"
 APP_NAME = "卫戍协议概率参谋"
 TOOL_NAME = "ROI标定工具"
 OUT_DIR = ROOT.parent / f"可可玩卫戍协议_v{VERSION}_绿色便携版"
@@ -26,11 +27,14 @@ def main():
     if OUT_DIR.exists():
         shutil.rmtree(OUT_DIR)
 
+    # 显式指定输出目录，避免 cwd 差异导致产物落到错误位置
+    common = ["--distpath", str(DIST_DIR), "--workpath", str(WORK_DIR),
+              "--specpath", str(ROOT)]
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
          "--windowed", "--name", APP_NAME, "--paths", ".",
-         "--collect-all", "rapidocr_onnxruntime", "main.py"])
+         "--collect-all", "rapidocr_onnxruntime", *common, "main.py"])
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
-         "--name", TOOL_NAME, "--paths", ".", "calibrate_roi.py"])
+         "--name", TOOL_NAME, "--paths", ".", *common, "calibrate_roi.py"])
 
     main_dist = ROOT.parent / "dist" / APP_NAME
     tool_dist = ROOT.parent / "dist" / TOOL_NAME
@@ -55,7 +59,7 @@ def main():
 
     # 干净的配置目录（不带运行时生成的 roi_config/stats/模板）
     (OUT_DIR / "config").mkdir(exist_ok=True)
-    for name in ("default_roi.json", "strategy_rules.json"):
+    for name in ("default_roi.json", "strategy_rules.json", "settings.json"):
         shutil.copy2(ROOT / "config" / name, OUT_DIR / "config" / name)
     shutil.copy2(ROOT / "使用说明.txt", OUT_DIR / "使用说明.txt")
 

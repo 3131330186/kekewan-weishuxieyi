@@ -4,16 +4,19 @@
 纯视觉安全版：仅截屏 + OCR 分析，不向游戏发送任何输入。
 开箱即用：内置默认 ROI，启动后自动识别；识别异常时给出诊断提示。
 """
+import ctypes
 import json
 import logging
 import random
+import re
+import shutil
 import sys
 import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from core.predictor import Predictor
 from core.recognizer import Recognizer
@@ -22,7 +25,8 @@ from core.trigger import AutoPoller, TriggerManager
 from core.window_tracker import (GAME_TITLE_KEYWORD, capture_roi,
                                  current_process_is_elevated,
                                  find_game_window_state, get_window_rect,
-                                 list_visible_windows, locate_refresh_template)
+                                 list_visible_windows, locate_refresh_template,
+                                 looks_black)
 from ui.overlay_window import OverlayWindow
 
 BASE_DIR = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
@@ -30,6 +34,8 @@ BASE_DIR = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", Fals
 RULES_PATH = BASE_DIR / "config" / "strategy_rules.json"
 ROI_PATH = BASE_DIR / "config" / "roi_config.json"
 DEFAULT_ROI_PATH = BASE_DIR / "config" / "default_roi.json"
+SETTINGS_PATH = BASE_DIR / "config" / "settings.json"
+DEFAULT_SETTINGS = {"hotkey": "f2", "poll_interval": 1.2}
 
 log = logging.getLogger("garrison")
 
@@ -47,6 +53,16 @@ def setup_logging() -> None:
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.addHandler(handler)
+
+
+def acquire_single_instance() -> bool:
+    """命名互斥体防双开；已在运行时返回 False。"""
+    try:
+        ctypes.windll.kernel32.CreateMutexW(
+            None, False, "Global\\KeKeWanWeiShuXieYi_Mutex")
+        return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    except Exception:
+        return True
 
 
 def load_json(path: Path) -> dict | None:
@@ -94,12 +110,25 @@ def collect_choices(rules: dict) -> tuple[list[str], list[str]]:
 
 def main():
     setup_logging()
-    log.info("启动 卫戍协议概率参谋 (可可玩版) base=%s", BASE_DIR)
+
+    if not acquire_single_instance():
+        app = QApplication(sys.argv)
+        QMessageBox.warning(None, "卫戍协议概率参谋",
+                            "程序已在运行（找一下屏幕角落的悬浮窗），请勿重复启动。")
+        sys.exit(0)
 
     rules = load_json(RULES_PATH)
     if not rules:
         print(f"配置文件不存在: {RULES_PATH}")
         sys.exit(1)
+    settings = {**DEFAULT_SETTINGS, **(load_json(SETTINGS_PATH) or {})}
+    hotkey = str(settings.get("hotkey", "f2")).lower()
+    try:
+        poll_interval = max(0.5, float(settings.get("poll_interval", 1.2)))
+    except (TypeError, ValueError):
+        poll_interval = 1.2
+    log.info("启动 卫戍协议概率参谋 v1.2 base=%s hotkey=%s poll=%.1fs",
+             BASE_DIR, hotkey, poll_interval)
 
     all_ops = collect_operators(rules)
     strategies, covenants = collect_choices(rules)
@@ -150,7 +179,7 @@ def main():
         try:
             if (record and last_shop_ops
                     and tuple(last_shop_ops) != last_recorded):
-                stats.add(last_shop_ops)
+                stats.record_refresh(last_shop_ops)
                 last_recorded = tuple(last_shop_ops)
                 window.stats_signal.emit(stats.as_text())
             result = predictor.predict(current_params["strategy"],
@@ -170,6 +199,8 @@ def main():
 
     def maybe_save_snapshot(img):
         nonlocal last_snapshot_time
+        if img is None:
+            return
         now = time.time()
         if now - last_snapshot_time < 10:
             return
@@ -186,6 +217,47 @@ def main():
                 old.unlink(missing_ok=True)
         except Exception:
             pass
+
+    def recognize_stable(rect, shop_roi):
+        """连续识别至多 3 帧，相邻两帧一致即采纳（过滤刷新动画中间态）。
+
+        返回 (干员名列表, 状态, 最后一帧图像)。状态: stable/empty/black。
+        """
+        rec = get_recognizer()
+        prev: list[str] = []
+        last_img = None
+        for _ in range(3):
+            img = capture_roi(rect, shop_roi)
+            last_img = img
+            if looks_black(img):
+                return [], "black", img
+            ops = rec.recognize_shop(img)
+            if ops:
+                if prev and set(ops) == set(prev):
+                    return ops, "stable", img
+                prev = ops
+            time.sleep(0.3)
+        return prev, ("stable" if prev else "empty"), last_img
+
+    def detect_round(rect) -> int | None:
+        """若已标定回合数区域，OCR 识别当前回合数（1-15）。"""
+        corners = to_corners(current_roi_config().get("round_area"))
+        if not corners:
+            return None
+        try:
+            img = capture_roi(rect, corners)
+            result, _ = get_recognizer().ocr(img, use_cls=False)
+            for item in (result or []):
+                if not item or len(item) < 2:
+                    continue
+                match = re.search(r"\d+", str(item[1]))
+                if match:
+                    value = int(match.group())
+                    if 1 <= value <= 15:
+                        return value
+        except Exception:
+            log.exception("回合数识别失败")
+        return None
 
     def diagnose_window(cfg: dict) -> str:
         title = get_game_title(cfg)
@@ -225,18 +297,22 @@ def main():
                 run_prediction(last_shop_ops, "识别模型加载中，请稍候…")
                 return
 
-            img = capture_roi(rect, shop_roi)
-            ops = get_recognizer().recognize_shop(img)
-            if not ops:
-                time.sleep(0.35)  # 可能截到刷新动画，重试一次
-                img = capture_roi(rect, shop_roi)
-                ops = get_recognizer().recognize_shop(img)
+            ops, state, img = recognize_stable(rect, shop_roi)
+            if state == "black":
+                run_prediction(last_shop_ops,
+                               "截图全黑：游戏可能处于独占全屏，"
+                               "请切换为窗口化/无边框窗口模式")
+                return
             if ops:
                 status = f"已识别 {len(ops)} 名: " + ", ".join(ops)
+                run_prediction(ops, status)
+                round_value = detect_round(rect)
+                if round_value is not None:
+                    window.round_signal.emit(round_value)
             else:
                 maybe_save_snapshot(img)
-                status = "未识别到商店干员 (F2/点击/自动轮询触发)"
-            run_prediction(ops, status)
+                run_prediction(last_shop_ops,
+                               "未识别到商店干员 (F2/点击/自动轮询触发)")
         except Exception as exc:
             log.exception("识别流程异常")
             run_prediction(last_shop_ops, f"识别出错: {exc}")
@@ -261,9 +337,48 @@ def main():
         window.stats_signal.emit(stats.as_text())
         log.info("刷新统计已清零")
 
+    def reload_rules(data: dict):
+        """导入新配置后重建预测器与下拉选项。"""
+        nonlocal rules, predictor, all_ops
+        rules = data
+        predictor = Predictor(data)
+        all_ops = collect_operators(data)
+        strategies, covenants = collect_choices(data)
+        window.reload_items(strategies, covenants)
+        run_prediction(last_shop_ops, window.status_label.text(), record=False)
+
+    def on_import_rules():
+        path, _ = QFileDialog.getOpenFileName(
+            window, "导入攻略配置 (strategy_rules.json)", str(BASE_DIR),
+            "JSON (*.json);;All Files (*)")
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            comps = data.get("comps")
+            if (not isinstance(comps, list) or not comps
+                    or not all(isinstance(c.get("name"), str) and c.get("name")
+                               for c in comps)):
+                raise ValueError("文件缺少有效的 comps 阵容列表")
+            if RULES_PATH.exists():
+                shutil.copy2(RULES_PATH,
+                             RULES_PATH.with_name("strategy_rules.backup.json"))
+            RULES_PATH.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            reload_rules(data)
+            window.status_signal.emit(
+                f"已导入配置: {Path(path).name}（{len(comps)} 个阵容，"
+                "原配置已备份）")
+            log.info("导入配置成功: %s", path)
+        except Exception as exc:
+            window.status_signal.emit(f"导入失败: {exc}")
+            log.exception("导入配置失败")
+
     window.simulate_requested.connect(on_simulate)
     window.params_changed.connect(on_params_changed)
     window.reset_stats_requested.connect(on_reset_stats)
+    window.import_rules_requested.connect(on_import_rules)
 
     initial_roi = current_roi_config()
     refresh_roi_ratio = to_corners(initial_roi.get("refresh_button"))
@@ -273,7 +388,7 @@ def main():
         refresh_roi_ratio=refresh_roi_ratio,
         on_trigger_fn=on_real_trigger,
         delay=0.4,
-        hotkey="f2",
+        hotkey=hotkey,
     )
     trigger.start()
 
@@ -282,7 +397,7 @@ def main():
             get_game_title(current_roi_config())),
         shop_roi_fn=lambda: to_corners(current_roi_config().get("shop_area")),
         on_change_fn=on_real_trigger,
-        interval=1.2,
+        interval=poll_interval,
         idle_interval=3.0,
     )
     poller.start()

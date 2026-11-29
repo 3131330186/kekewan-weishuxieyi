@@ -174,6 +174,19 @@ def list_visible_windows(max_count: int = 20) -> list:
     return out
 
 
+def looks_black(img) -> bool:
+    """截图是否接近纯黑（独占全屏模式下 GDI 抓屏的典型表现）。"""
+    if img is None or getattr(img, "size", 1) == 0:
+        return False
+    try:
+        h, w = img.shape[:2]
+        small = img[::max(1, h // 32), ::max(1, w // 32)].astype(np.float32)
+        lum = small.mean(axis=2)
+        return bool(float(lum.mean()) < 8.0 and float(lum.std()) < 6.0)
+    except Exception:
+        return False
+
+
 def capture_roi(rect, roi_ratio) -> np.ndarray:
     """按 [x1, y1, x2, y2] 相对角点截图，返回 BGR 图像。"""
     win_left, win_top, win_w, win_h = rect

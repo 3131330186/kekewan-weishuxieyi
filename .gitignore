@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# 运行时产物
+logs/
+config/roi_config.json
+config/stats.json
+config/templates/
+*.log
+
+# 测试
+tests/_stats_test.json

@@ -255,6 +255,7 @@ def main():
         run_prediction(last_shop_ops, window.status_label.text(), record=False)
 
     def on_reset_stats():
+        nonlocal last_recorded
         stats.reset()
         last_recorded = None
         window.stats_signal.emit(stats.as_text())

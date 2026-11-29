@@ -59,8 +59,8 @@ def main():
         shutil.copy2(ROOT / "config" / name, OUT_DIR / "config" / name)
     shutil.copy2(ROOT / "使用说明.txt", OUT_DIR / "使用说明.txt")
 
-    # 打 zip
-    zip_path = OUT_DIR.with_suffix(".zip")
+    # 打 zip（不能用 with_suffix：目录名里的 v1.1.0 会被误当后缀截断）
+    zip_path = OUT_DIR.parent / (OUT_DIR.name + ".zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in OUT_DIR.rglob("*"):
             zf.write(path, path.relative_to(OUT_DIR.parent))

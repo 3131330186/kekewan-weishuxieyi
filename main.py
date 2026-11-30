@@ -92,7 +92,7 @@ def to_corners(roi: list[float] | None) -> list[float] | None:
 def collect_operators(rules: dict) -> list[str]:
     ops = []
     for comp in rules.get("comps", []):
-        for key in ("core_ops", "support_ops", "early_ops"):
+        for key in ("core_ops", "support_ops", "early_ops", "fallback_ops"):
             ops.extend(comp.get(key, []))
     return list(dict.fromkeys(ops))
 

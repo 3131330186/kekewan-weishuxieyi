@@ -34,6 +34,7 @@ DEFAULT_WEIGHTS = {
     "card_base": {
         "default": 22,
         "core": 82, "support": 62, "early": 58, "early_late": 35,
+        "fallback": 48,
         "second_core": 68, "second_support": 50, "second_early": 52,
         "banned": 12, "factor": 16,
     },
@@ -173,6 +174,9 @@ class Predictor:
                     else:
                         score = cb["early_late"]
                         reason = "后期乏力"
+                elif op in p_comp.get("fallback_ops", []):
+                    score = int(round(cb["fallback"] + cb["factor"] * p_factor))
+                    reason = "平民替代"
 
             if reason == "不契合" and secondary:
                 s_comp = secondary["comp"]
@@ -185,6 +189,19 @@ class Predictor:
                 elif op in s_comp.get("early_ops", []) and round_num <= 4:
                     score = cb["second_early"]
                     reason = "前期打工"
+                elif op in s_comp.get("fallback_ops", []):
+                    score = int(cb["fallback"] * 0.85)  # 备选的替代分略低
+                    reason = "平民替代"
+
+            if reason == "不契合":
+                # 平民替代：扫描所有未 Ban 阵容的 fallback_ops，
+                # 即使没有核心/辅助匹配也能给低星干员合理推荐
+                for v_item in valid_tops:
+                    fb = v_item["comp"].get("fallback_ops", [])
+                    if op in fb:
+                        score = cb["fallback"]
+                        reason = "平民替代"
+                        break
 
             if reason == "不契合":
                 for b_item in banned_comps:

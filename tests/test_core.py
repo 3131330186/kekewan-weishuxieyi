@@ -39,6 +39,24 @@ check("核心干员得高分", recs["歌蕾蒂娅"]["score"] >= 75,
 check("早期打工识别", recs["桃金娘"]["reason"] == "前期打工",
       f"桃金娘={recs['桃金娘']['score']}/{recs['桃金娘']['reason']}")
 
+# fallback_ops 平民替代（用只在 fallback_ops 不在 early_ops 的干员）
+fallback_result = p.predict("稳健运营", [], 3, ["梓兰", "慕斯", "角峰", "远山"])
+fr = {r["name"]: r for r in fallback_result["card_recs"]}
+check("平民替代评分", fr.get("梓兰", {}).get("reason") == "平民替代",
+      f"梓兰={fr.get('梓兰', {}).get('score')}/{fr.get('梓兰', {}).get('reason')}")
+check("平民替代分值区间", 35 <= fr.get("慕斯", {}).get("score", 0) <= 65,
+      f"慕斯={fr.get('慕斯', {}).get('score')}/{fr.get('慕斯', {}).get('reason')}")
+
+# 平民速成阵容无盟约限制
+budget = [c for c in rules["comps"] if c["name"] == "平民速成·稳扎稳打"]
+check("平民阵容存在", len(budget) == 1)
+check("平民阵容无盟约限制", budget[0]["required_covenant"] == "")
+check("平民阵容有 fallback", len(budget[0].get("fallback_ops", [])) >= 5)
+
+# 每个阵容都有 fallback_ops
+all_have_fallback = all(c.get("fallback_ops") for c in rules["comps"])
+check("所有阵容有 fallback_ops", all_have_fallback)
+
 banned = p.predict("稳健运营", ["阿戈尔"], 3, ops)
 br = {r["name"]: r for r in banned["card_recs"]}
 check("盟约被Ban降分", br["歌蕾蒂娅"]["reason"] == "盟约被Ban" or br["歌蕾蒂娅"]["score"] <= 40,
